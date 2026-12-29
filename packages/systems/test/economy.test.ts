@@ -14,16 +14,16 @@ import { claimDaily, pay } from './economy.js';
 import { read } from './database.js';
 const user = (id) => ({ id, user: { bot: false }, guild: { id: 'g' } });
 const a = user('a'), b = user('b');
-const coins = (m) => Number(read(m, 'member', 'coins'));
+const coins = async (m) => Number(await read(m, 'member', 'coins'));
 const send = async () => {};
-await claimDaily({ member: a, send }, 100);
-await claimDaily({ member: a, send }, 100);
-assert.equal(coins(a), 100);
+// طلبان متزامنان لا يمنحان المكافأة مرتين
+await Promise.all([claimDaily({ member: a, send }, 100), claimDaily({ member: a, send }, 100)]);
+assert.equal(await coins(a), 100);
 assert.equal(await pay({ member: a, target: b, amount: 101, send }), false);
 assert.equal(await pay({ member: a, target: a, amount: 1, send }), false);
 assert.equal(await pay({ member: a, target: b, amount: -5, send }), false);
 assert.equal(await pay({ member: a, target: b, amount: 40, send }), true);
-assert.deepStrictEqual([coins(a), coins(b)], [60, 40]);
+assert.deepStrictEqual([await coins(a), await coins(b)], [60, 40]);
 `;
 
 describe('economy system', () => {

@@ -63,6 +63,78 @@ const block = (
 
 export const registry = createRegistry([
   {
+    type: 'event_user_menu',
+    version: 1,
+    category: 'event',
+    acceptsPrevious: false,
+    outputs: ['next'],
+    fields: { NAME: text('معلومات العضو', 32) },
+    intents: [],
+    docs: { ar: 'أمر على عضو من القائمة', en: 'User context menu' },
+  },
+  {
+    type: 'event_message_menu',
+    version: 1,
+    category: 'event',
+    acceptsPrevious: false,
+    outputs: ['next'],
+    fields: { NAME: text('أبلغ عن الرسالة', 32) },
+    intents: [],
+    docs: { ar: 'أمر على رسالة من القائمة', en: 'Message context menu' },
+  },
+  {
+    ...action,
+    type: 'action_http',
+    outputs: ['next', 'then', 'else'],
+    fields: {
+      METHOD: { schema: z.enum(['GET', 'POST']), default: 'GET' },
+      URL: {
+        schema: z
+          .string()
+          .max(500)
+          .regex(/^https:\/\/[^\s@{}]+$/),
+        default: 'https://example.com',
+      },
+      BODY: text('-', 1500),
+      // اسم متغير بيئة فقط، والبادئة تمنع تسريب توكن البوت
+      SECRET: {
+        schema: z.string().regex(/^(-|HTTP_SECRET_[A-Z0-9_]{1,40})$/),
+        default: '-',
+      },
+    },
+    docs: { ar: 'طلب HTTPS إلى خدمة خارجية', en: 'HTTPS request' },
+  },
+  {
+    type: 'event_modal_command',
+    version: 1,
+    category: 'event',
+    acceptsPrevious: false,
+    outputs: ['next'],
+    fields: {
+      NAME: text('feedback', 32),
+      TITLE: text('أرسل رأيك', 45),
+      LABEL: text('اكتب هنا', 45),
+    },
+    intents: [],
+    docs: { ar: 'أمر يفتح نموذجاً', en: 'Command that opens a form' },
+  },
+  {
+    type: 'event_schedule',
+    version: 1,
+    category: 'event',
+    acceptsPrevious: false,
+    outputs: ['next'],
+    fields: { MINUTES: { schema: z.number().int().min(1).max(43200), default: 60 } },
+    intents: [],
+    docs: { ar: 'يتكرر كل عدد من الدقائق', en: 'Runs every few minutes' },
+  },
+  {
+    ...action,
+    type: 'action_update_stats',
+    fields: { PREFIX: text('الأعضاء', 50) },
+    docs: { ar: 'يحدّث قناة عدد الأعضاء', en: 'Updates the member count channel' },
+  },
+  {
     ...action,
     type: 'action_giveaway',
     fields: {

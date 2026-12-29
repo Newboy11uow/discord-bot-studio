@@ -68,48 +68,75 @@ export const emitters: Record<string, Emit> = {
         .map((a) => ({ text: a.trim() })),
     )}, duration: ${Number(v('HOURS'))}, allowMultiselect: false } });`,
   ],
-  action_give_xp: (v, then) => {
-    const read_ = (name: string) => `Number(read(ctx.member, "member", ${lit(name)}))`;
-    const write_ = (name: string, value: string) =>
-      `write(ctx.member, "member", ${lit(name)}, String(${value}));`;
-    return [
-      {
-        open: `if (Date.now() - ${read_('xp_at')} >= ${Number(v('COOLDOWN')) * 1000}) {`,
-        body: [
-          write_('xp_at', 'Date.now()'),
-          write_('xp', `${read_('xp')} + ${Number(v('AMOUNT'))}`),
-          // المستوى n يحتاج 100 × n² نقطة
-          {
-            open: `if (Math.floor(Math.sqrt(${read_('xp')} / 100)) > ${read_('level')}) {`,
-            body: [write_('level', `Math.floor(Math.sqrt(${read_('xp')} / 100))`), ...then()],
-            close: '}',
-          },
-        ],
-        close: '}',
-      },
-    ];
-  },
+  action_give_xp: (v, then) => [
+    {
+      open: '{',
+      body: [
+        'const now = Date.now();',
+        'let due = false;',
+        {
+          open: 'await update(ctx.member, "member", "xp_at", (old) => {',
+          body: [
+            `due = now - Number(old) >= ${Number(v('COOLDOWN')) * 1000};`,
+            'return due ? String(now) : old;',
+          ],
+          close: '});',
+        },
+        {
+          open: 'if (due) {',
+          body: [
+            `const xp = await add(ctx.member, "member", "xp", ${Number(v('AMOUNT'))});`,
+            // المستوى n يحتاج 100 × n² نقطة
+            'const level = Math.floor(Math.sqrt(xp / 100));',
+            'let up = false;',
+            {
+              open: 'await update(ctx.member, "member", "level", (old) => {',
+              body: ['up = level > Number(old);', 'return up ? String(level) : old;'],
+              close: '});',
+            },
+            { open: 'if (up) {', body: then(), close: '}' },
+          ],
+          close: '}',
+        },
+      ],
+      close: '}',
+    },
+  ],
   action_daily: (v) => [`await claimDaily(ctx, ${Number(v('AMOUNT'))});`],
   action_transfer: () => ['if (!(await pay(ctx))) return;'],
   action_giveaway: (v, _then, _id, _otherwise, tpl) => [
     `await startGiveaway(ctx, ${tpl(v('PRIZE'), 200)}, ${Number(v('WINNERS'))}, ${Number(v('MINUTES'))});`,
   ],
+  action_update_stats: (v) => [`await updateStats(ctx.member.guild, ${lit(v('PREFIX'))});`],
+  action_http: (v, then, _id, otherwise, tpl) => {
+    const secret = v('SECRET') === '-' ? 'undefined' : `process.env[${lit(v('SECRET'))}]`;
+    const body = v('METHOD') === 'POST' ? tpl(v('BODY')) : 'undefined';
+    return [
+      {
+        open: '{',
+        body: [
+          `const result = await request(${lit(v('METHOD'))}, ${lit(v('URL'))}, ${body}, ${secret});`,
+          'ctx.response = result.text;',
+          ...branch('result.ok', then(), otherwise()),
+        ],
+        close: '}',
+      },
+    ];
+  },
   function_call: (_v, _then, id) => [`await ${id}(ctx);`],
-  list_add: (v) => [`writeList(${key(v)}, [...readList(${key(v)}), ${lit(v('VALUE'))}]);`],
-  list_remove: (v) => [
-    `writeList(${key(v)}, readList(${key(v)}).filter((x) => x !== ${lit(v('VALUE'))}));`,
-  ],
+  list_add: (v) => [`await addItem(${key(v)}, ${lit(v('VALUE'))});`],
+  list_remove: (v) => [`await removeItem(${key(v)}, ${lit(v('VALUE'))});`],
   list_each: (v, then) => [
-    { open: `for (const item of readList(${key(v)})) {`, body: then(), close: '}' },
+    { open: `for (const item of await readList(${key(v)})) {`, body: then(), close: '}' },
   ],
-  var_set: (v) => [`write(${key(v)}, ${lit(v('VALUE'))});`],
-  var_add: (v) => [`write(${key(v)}, String(Number(read(${key(v)})) + ${Number(v('AMOUNT'))}));`],
+  var_set: (v) => [`await write(${key(v)}, ${lit(v('VALUE'))});`],
+  var_add: (v) => [`await add(${key(v)}, ${Number(v('AMOUNT'))});`],
   condition_var: (v, then, _id, otherwise) => {
     const op = v('OP');
     const test =
       op === 'eq'
-        ? `read(${key(v)}) === ${lit(v('VALUE'))}`
-        : `Number(read(${key(v)})) ${op === 'gt' ? '>' : '<'} Number(${lit(v('VALUE'))})`;
+        ? `(await read(${key(v)})) === ${lit(v('VALUE'))}`
+        : `Number(await read(${key(v)})) ${op === 'gt' ? '>' : '<'} Number(${lit(v('VALUE'))})`;
     return branch(test, then(), otherwise());
   },
   control_repeat: (v, then) => [
@@ -157,7 +184,12 @@ export interface CompileError {
 export type CompileResult =
   { ok: true; files: Record<string, string> } | { ok: false; errors: CompileError[] };
 
-export function compile(input: Project): CompileResult {
+export interface CompileOptions {
+  database?: 'sqlite' | 'postgres';
+}
+
+export function compile(input: Project, options: CompileOptions = {}): CompileResult {
+  const usePostgres = options.database === 'postgres';
   const fail = (ar: string, en: string, nodeId?: string): CompileResult => ({
     ok: false,
     errors: [{ message: { ar, en }, ...(nodeId ? { nodeId } : {}) }],
@@ -172,6 +204,44 @@ export function compile(input: Project): CompileResult {
   const value = (node: ProjectNode) => (name: string) =>
     node.fields[name] ?? registry.get(node.type)!.fields[name]!.default;
 
+  // المهمة المجدولة بلا عضو، فتُمنع القطع والرموز التي تحتاج عضواً
+  const needsMember = [
+    'condition_member',
+    'condition_permission',
+    'action_give_role',
+    'action_moderate',
+    'action_ticket_open',
+    'action_suggest',
+    'action_give_xp',
+    'action_daily',
+    'action_transfer',
+    'action_giveaway',
+    'action_button',
+  ];
+  const seen = new Set<string>();
+  const memberBlock = (node: ProjectNode | undefined): ProjectNode | undefined => {
+    if (!node || seen.has(node.id)) return undefined;
+    seen.add(node.id);
+    const uses =
+      needsMember.includes(node.type) ||
+      node.fields.SCOPE === 'member' ||
+      (registry.get(node.type)!.fields.SCOPE && node.fields.SCOPE === undefined) ||
+      Object.values(node.fields).some((f) =>
+        /\{(user|target|amount|input|member\.)/.test(String(f)),
+      );
+    if (uses) return node;
+    const called =
+      node.type === 'function_call'
+        ? nodes.find((n) => n.type === 'function_def' && value(n)('NAME') === value(node)('NAME'))
+        : undefined;
+    return (
+      memberBlock(called && next(called.id, 'next')) ??
+      memberBlock(next(node.id, 'then')) ??
+      memberBlock(next(node.id, 'else')) ??
+      memberBlock(next(node.id, 'next'))
+    );
+  };
+  const schedules: Code[] = [];
   const visited = new Set<string>();
   const buttons: Code[] = [];
   let tooManyLoops = false;
@@ -214,7 +284,7 @@ export function compile(input: Project): CompileResult {
     (inList: boolean) =>
     (input: string | number, max = 2000) => {
       const parts = String(input).split(
-        /(\{(?:item|user|server|channel|target|reason|input|amount|(?:member|guild|global)\.[^{}]{1,50})\})/,
+        /(\{(?:item|user|server|channel|target|reason|input|amount|members|channels|roles|response|(?:member|guild|global)\.[^{}]{1,50})\})/,
       );
       if (parts.length === 1) return lit(input);
       const code = parts.map((part, i) => {
@@ -228,12 +298,16 @@ export function compile(input: Project): CompileResult {
         if (part === '{channel}') return "(ctx.channelName ?? '?')";
         if (part === '{target}') return "(ctx.target?.user.username ?? '?')";
         if (part === '{reason}') return "(ctx.reason ?? '-')";
+        if (part === '{members}') return 'String(ctx.member.guild.memberCount)';
+        if (part === '{channels}') return 'String(ctx.member.guild.channels.cache.size)';
+        if (part === '{roles}') return 'String(ctx.member.guild.roles.cache.size - 1)';
+        if (part === '{response}') return "(ctx.response ?? '')";
         if (part === '{amount}') return "String(ctx.amount ?? '?')";
         if (part === '{input}') return "(ctx.input ?? '?')";
         if (part === '{server}') return 'ctx.member.guild.name';
         const [scope, ...name] = part.slice(1, -1).split('.');
         const variable = name.join('.');
-        const read = `read(ctx.member, ${lit(scope)}, ${lit(variable)})`;
+        const read = `(await read(ctx.member, ${lit(scope)}, ${lit(variable)}))`;
         return ['xp', 'level', 'coins'].includes(variable) ? `(${read} || '0')` : read;
       });
       return `(${code.join(' + ')}).slice(0, ${max})`;
@@ -287,11 +361,45 @@ export function compile(input: Project): CompileResult {
   const targetCommands: string[] = [];
   const textCommands: string[] = [];
   const payCommands: string[] = [];
+  const menus = new Map<string, Code>();
+  const menuTypes: Record<string, number> = { event_user_menu: 2, event_message_menu: 3 };
+  const modals: Record<string, { title: unknown; label: unknown }> = {};
   for (const node of nodes) {
     if (registry.get(node.type)!.category !== 'event') continue;
     if (node.type === 'function_def') continue;
     visited.add(node.id);
     const body = chain(next(node.id, 'next'));
+    if (node.type === 'event_schedule') {
+      seen.clear();
+      const bad = memberBlock(next(node.id, 'next'));
+      if (bad)
+        return fail(
+          'المهمة المجدولة لا تقبل قطعة تحتاج عضواً',
+          'A scheduled job cannot use member blocks',
+          bad.id,
+        );
+      const every = Number(value(node)('MINUTES')) * 60_000;
+      schedules.push({
+        open: `{ id: ${lit(node.id)}, every: ${every}, handler: async (ctx) => {`,
+        body,
+        close: '} },',
+      });
+      continue;
+    }
+    const menuType = menuTypes[node.type];
+    if (menuType) {
+      const name = String(value(node)('NAME'));
+      const full = [...menus.keys()].filter((key) => key.startsWith(`${menuType}:`)).length >= 5;
+      const key = `${menuType}:${name}`;
+      if (!name.trim() || menus.has(key) || full)
+        return fail(
+          'اسم مكرر، أو أكثر من 5 أوامر من هذا النوع',
+          'Duplicate name or more than 5 menu commands',
+          node.id,
+        );
+      menus.set(key, { open: `${lit(key)}: async (ctx) => {`, body, close: '},' });
+      continue;
+    }
     const messageList = messageLists[node.type];
     if (messageList) {
       messageList.push({ open: 'async (ctx) => {', body, close: '},' });
@@ -310,6 +418,8 @@ export function compile(input: Project): CompileResult {
       if (node.type === 'event_target_command') targetCommands.push(name);
       if (node.type === 'event_text_command') textCommands.push(name);
       if (node.type === 'event_pay_command') payCommands.push(name);
+      if (node.type === 'event_modal_command')
+        modals[name] = { title: value(node)('TITLE'), label: value(node)('LABEL') };
       commands.set(name, { open: `${lit(name)}: async (ctx) => {`, body, close: '},' });
     }
   }
@@ -322,6 +432,8 @@ export function compile(input: Project): CompileResult {
     !deletes.length &&
     !edits.length &&
     !messageCreates.length &&
+    !schedules.length &&
+    !menus.size &&
     !commands.size
   )
     return fail('أضف قطعة حدث أولاً', 'Add an event block');
@@ -331,17 +443,24 @@ export function compile(input: Project): CompileResult {
   const handlers = print([
     "import { ButtonStyle, ComponentType } from 'discord.js';",
     "import type { Handler } from './context.js';",
-    "import { read, readList, write, writeList } from './database.js';",
+    "import { add, addItem, read, readList, removeItem, update, write } from './database.js';",
     "import type { Context } from './context.js';",
     "import { moderate } from './moderation.js';",
     "import { openTicket } from './tickets.js';",
     "import { claimDaily, pay } from './economy.js';",
     "import { startGiveaway } from './giveaways.js';",
+    "import { updateStats } from './stats.js';",
+    "import { request } from './request.js';",
     ...[...functions.values()].map((f) => f.code!),
     { open: 'export const onJoin: Handler[] = [', body: joins, close: '];' },
     { open: 'export const onLeave: Handler[] = [', body: leaves, close: '];' },
     { open: 'export const onMessageDelete: Handler[] = [', body: deletes, close: '];' },
     { open: 'export const onMessage: Handler[] = [', body: messageCreates, close: '];' },
+    {
+      open: 'export const schedules: { id: string; every: number; handler: Handler }[] = [',
+      body: schedules,
+      close: '];',
+    },
     { open: 'export const onMessageEdit: Handler[] = [', body: edits, close: '];' },
     {
       open: 'export const commands: Record<string, Handler> = {',
@@ -351,6 +470,12 @@ export function compile(input: Project): CompileResult {
     `export const targetCommands: string[] = ${lit(targetCommands)};`,
     `export const textCommands: string[] = ${lit(textCommands)};`,
     `export const payCommands: string[] = ${lit(payCommands)};`,
+    `export const modals: Record<string, { title: string; label: string }> = ${lit(modals)};`,
+    {
+      open: 'export const menus: Record<string, Handler> = {',
+      body: [...menus.values()],
+      close: '};',
+    },
     { open: 'export const buttons: Record<string, Handler> = {', body: buttons, close: '};' },
   ]);
   const intents = [
@@ -365,11 +490,14 @@ export function compile(input: Project): CompileResult {
     files: {
       'src/index.ts': templates.index.replace('INTENTS.map', `(${lit(intents)} as const).map`),
       'src/context.ts': templates.context,
-      'src/database.ts': templates.database,
+      'src/database.ts': usePostgres ? templates.postgres : templates.database,
       'src/moderation.ts': templates.moderation,
       'src/tickets.ts': templates.tickets,
       'src/economy.ts': templates.economy,
       'src/giveaways.ts': templates.giveaways,
+      'src/stats.ts': templates.stats,
+      'src/request.ts': templates.request,
+      'src/scheduler.ts': templates.scheduler,
       'src/handlers.ts': handlers,
       'src/deploy-commands.ts': templates.deploy,
       'package.json': json({
@@ -382,8 +510,12 @@ export function compile(input: Project): CompileResult {
           start: 'node --env-file=.env dist/index.js',
           'deploy-commands': 'node --env-file=.env dist/deploy-commands.js',
         },
-        dependencies: { 'discord.js': '^14.25.1' },
-        devDependencies: { typescript: '~5.9.0', '@types/node': '^22.0.0' },
+        dependencies: { 'discord.js': '^14.25.1', ...(usePostgres ? { pg: '^8.13.0' } : {}) },
+        devDependencies: {
+          typescript: '~5.9.0',
+          '@types/node': '^22.0.0',
+          ...(usePostgres ? { '@types/pg': '^8.11.0' } : {}),
+        },
       }),
       'tsconfig.json': json({
         compilerOptions: {
@@ -397,9 +529,24 @@ export function compile(input: Project): CompileResult {
         },
         include: ['src'],
       }),
-      '.env.example': 'DISCORD_TOKEN=\nCLIENT_ID=\nGUILD_ID=\n',
+      '.env.example': [
+        'DISCORD_TOKEN=',
+        'CLIENT_ID=',
+        'GUILD_ID=',
+        ...(usePostgres ? ['DATABASE_URL='] : []),
+        ...new Set(
+          nodes
+            .filter((n) => n.type === 'action_http' && value(n)('SECRET') !== '-')
+            .map((n) => `${value(n)('SECRET')}=`),
+        ),
+        '',
+      ].join('\n'),
       '.gitignore': 'node_modules/\ndist/\n.env\ndata.db*\n',
-      'README.md': templates.readme,
+      'README.md':
+        templates.readme +
+        (usePostgres
+          ? '\nهذا البوت يستخدم PostgreSQL: ضع DATABASE_URL في .env. لا تُنقل بيانات data.db تلقائياً.\n'
+          : ''),
     },
   };
 }

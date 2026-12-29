@@ -7,17 +7,19 @@ export interface Context {
   reason?: string;
   input?: string;
   amount?: number;
+  response?: string;
   send: (message: BaseMessageOptions) => Promise<unknown>;
 }
 export type Handler = (ctx: Context) => Promise<void>;
 `;
 
-export const index = `import { Client, Events, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
+export const index = `import { Client, Events, GatewayIntentBits, ComponentType, MessageFlags, Partials, TextInputStyle } from 'discord.js';
 import type { BaseMessageOptions, GuildMember } from 'discord.js';
 import type { Handler } from './context.js';
+import { tick } from './scheduler.js';
 import { closeTicket } from './tickets.js';
 import { finishGiveaways, joinGiveaway } from './giveaways.js';
-import { buttons, commands, onJoin, onLeave, onMessage, onMessageDelete, onMessageEdit } from './handlers.js';
+import { buttons, commands, menus, modals, onJoin, onLeave, schedules, onMessage, onMessageDelete, onMessageEdit } from './handlers.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) throw new Error('DISCORD_TOKEN is missing in .env');
@@ -30,6 +32,14 @@ const client = new Client({
 client.once(Events.ClientReady, (c) => {
   console.log('Ready: ' + c.user.tag);
   // المسابقات محفوظة، فتنتهي حتى بعد إعادة التشغيل
+  setInterval(() => {
+    for (const guild of c.guilds.cache.values()) {
+      void (async () => {
+        const me = guild.members.me ?? (await guild.members.fetchMe());
+        await tick(schedules, me, (handler) => run([handler], me));
+      })().catch(console.error);
+    }
+  }, 30_000);
   setInterval(() => void finishGiveaways(c).catch(console.error), 15_000);
 });
 client.on(Events.Error, (error) => console.error(error));
@@ -42,7 +52,13 @@ async function run(
 ) {
   for (const handler of handlers) {
     try {
-      const input = interaction.isChatInputCommand() ? interaction.options.getString('text') : null;
+      const input = interaction.isModalSubmit()
+      ? interaction.fields.getTextInputValue('text')
+      : interaction.isChatInputCommand()
+        ? interaction.options.getString('text')
+        : interaction.isMessageContextMenuCommand()
+          ? interaction.targetMessage.content
+          : null;
     const amount = interaction.isChatInputCommand()
       ? interaction.options.getInteger('amount')
       : null;
@@ -86,7 +102,29 @@ client.on(Events.MessageUpdate, (before, after) => {
 
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.inCachedGuild()) return;
-  if (!interaction.isChatInputCommand() && !interaction.isButton()) return;
+  const isForm = interaction.isModalSubmit();
+  if (!interaction.isChatInputCommand() && !interaction.isButton() && !interaction.isModalSubmit() && !interaction.isContextMenuCommand())
+    return;
+  // النموذج يجب أن يكون أول رد على الأمر
+  const form = interaction.isChatInputCommand() ? modals[interaction.commandName] : undefined;
+  if (interaction.isChatInputCommand() && form) {
+    const input = {
+      type: ComponentType.TextInput,
+      custom_id: 'text',
+      label: form.label,
+      style: TextInputStyle.Paragraph,
+      required: true,
+      max_length: 1000,
+    } as const;
+    await interaction
+      .showModal({
+        custom_id: 'modal:' + interaction.commandName,
+        title: form.title,
+        components: [{ type: ComponentType.ActionRow, components: [input] }],
+      })
+      .catch(console.error);
+    return;
+  }
   if (interaction.isButton() && interaction.customId === 'ticket:close') {
     await closeTicket(interaction).catch(console.error);
     return;
@@ -97,16 +135,25 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
   const handler = interaction.isButton()
     ? buttons[interaction.customId]
-    : commands[interaction.commandName];
+    : interaction.isModalSubmit()
+      ? commands[interaction.customId.slice('modal:'.length)]
+      : interaction.isContextMenuCommand()
+        ? menus[interaction.commandType + ':' + interaction.commandName]
+        : commands[interaction.commandName];
   if (!handler) return;
   try {
     // ردود الأزرار تظهر لمن ضغط فقط
-    const flags = interaction.isButton() ? ({ flags: MessageFlags.Ephemeral } as const) : {};
+    const isMenu = interaction.isContextMenuCommand();
+    const flags = interaction.isButton() || isForm || isMenu ? ({ flags: MessageFlags.Ephemeral } as const) : {};
     await interaction.deferReply(flags);
     let sent = false;
     const target = interaction.isChatInputCommand()
       ? interaction.options.getMember('user')
-      : null;
+      : interaction.isUserContextMenuCommand()
+        ? interaction.targetMember
+        : interaction.isMessageContextMenuCommand()
+          ? interaction.targetMessage.member
+          : null;
     const reason = interaction.isChatInputCommand()
       ? interaction.options.getString('reason')
       : null;
@@ -136,7 +183,7 @@ await client.login(token);
 `;
 
 export const deploy = `import { PermissionFlagsBits, REST, Routes } from 'discord.js';
-import { commands, payCommands, targetCommands, textCommands } from './handlers.js';
+import { commands, menus, payCommands, targetCommands, textCommands } from './handlers.js';
 
 const { DISCORD_TOKEN, CLIENT_ID, GUILD_ID } = process.env;
 if (!DISCORD_TOKEN || !CLIENT_ID || !GUILD_ID) throw new Error('Fill in .env first');
@@ -144,7 +191,12 @@ if (!DISCORD_TOKEN || !CLIENT_ID || !GUILD_ID) throw new Error('Fill in .env fir
 await new REST()
   .setToken(DISCORD_TOKEN)
   .put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), {
-    body: Object.keys(commands).map((name) => ({
+    body: [
+      ...Object.keys(menus).map((key) => ({
+        type: Number(key.slice(0, 1)),
+        name: key.slice(2),
+      })),
+      ...Object.keys(commands).map((name) => ({
       name,
       description: name,
       ...(targetCommands.includes(name)
@@ -168,6 +220,7 @@ await new REST()
         ? { options: [{ type: 3, name: 'text', description: 'Text', required: true, max_length: 300 }] }
         : {}),
     })),
+    ],
   });
 console.log('Commands registered');
 `;
@@ -193,41 +246,54 @@ export const database = `import type { GuildMember } from 'discord.js';
 import { DatabaseSync } from 'node:sqlite';
 
 type Scope = 'member' | 'guild' | 'global';
+type Row = Record<string, unknown>;
 
-export const db = new DatabaseSync(process.env.DB_PATH ?? 'data.db');
+const db = new DatabaseSync(process.env.DB_PATH ?? 'data.db');
 db.exec(
   'CREATE TABLE IF NOT EXISTS vars (owner TEXT, name TEXT, value TEXT, PRIMARY KEY (owner, name))',
 );
 
-const owner = (member: GuildMember, scope: Scope) =>
-  scope === 'global' ? '*' : scope === 'guild' ? member.guild.id : member.guild.id + ':' + member.id;
+export const ID_COLUMN = 'INTEGER PRIMARY KEY AUTOINCREMENT';
 
-export function read(member: GuildMember, scope: Scope, name: string): string {
-  const row = db
-    .prepare('SELECT value FROM vars WHERE owner = ? AND name = ?')
-    .get(owner(member, scope), name);
+export async function query(sql: string, params: (string | number)[] = []): Promise<Row[]> {
+  return db.prepare(sql).all(...params);
+}
+
+function get(key: string, name: string): string {
+  const row = db.prepare('SELECT value FROM vars WHERE owner = ? AND name = ?').get(key, name);
   return row ? String(row.value) : '';
 }
 
-export function write(member: GuildMember, scope: Scope, name: string, value: string): void {
-  db.prepare('INSERT OR REPLACE INTO vars (owner, name, value) VALUES (?, ?, ?)').run(
-    owner(member, scope),
-    name,
-    value,
-  );
+function set(key: string, name: string, value: string): void {
+  db.prepare('INSERT OR REPLACE INTO vars (owner, name, value) VALUES (?, ?, ?)').run(key, name, value);
+}
+
+// قراءة وتعديل في خطوة واحدة لا يقطعها تنفيذ آخر
+export async function update(
+  member: GuildMember,
+  scope: Scope,
+  name: string,
+  change: (old: string) => string,
+): Promise<string> {
+  const key = owner(member, scope);
+  const value = change(get(key, name));
+  set(key, name, value);
+  return value;
 }
 
 // الخصم والإضافة معاملة واحدة: إما أن يتما معاً أو لا يتم شيء
-export function transfer(member: GuildMember, to: GuildMember, amount: number): boolean {
+export async function transfer(member: GuildMember, to: GuildMember, amount: number): Promise<boolean> {
+  const from = owner(member, 'member');
+  const target = owner(to, 'member');
   db.exec('BEGIN IMMEDIATE');
   try {
-    const balance = Number(read(member, 'member', 'coins'));
+    const balance = Number(get(from, 'coins'));
     if (!Number.isSafeInteger(amount) || amount <= 0 || balance < amount) {
       db.exec('ROLLBACK');
       return false;
     }
-    write(member, 'member', 'coins', String(balance - amount));
-    write(to, 'member', 'coins', String(Number(read(to, 'member', 'coins')) + amount));
+    set(from, 'coins', String(balance - amount));
+    set(target, 'coins', String(Number(get(target, 'coins')) + amount));
     db.exec('COMMIT');
     return true;
   } catch (error) {
@@ -236,20 +302,171 @@ export function transfer(member: GuildMember, to: GuildMember, amount: number): 
   }
 }
 
-export function readList(member: GuildMember, scope: Scope, name: string): string[] {
+const owner = (member: GuildMember, scope: Scope) =>
+  scope === 'global' ? '*' : scope === 'guild' ? member.guild.id : member.guild.id + ':' + member.id;
+
+// الواجهة غير متزامنة حتى يمكن استبدال قاعدة البيانات دون تغيير المعالجات
+export async function read(member: GuildMember, scope: Scope, name: string): Promise<string> {
+  return get(owner(member, scope), name);
+}
+
+export async function write(member: GuildMember, scope: Scope, name: string, value: string): Promise<void> {
+  await set(owner(member, scope), name, value);
+}
+
+export async function add(member: GuildMember, scope: Scope, name: string, amount: number): Promise<number> {
+  return Number(await update(member, scope, name, (old) => String(Number(old) + amount)));
+}
+
+function parseList(value: string): string[] {
   try {
-    const list: unknown = JSON.parse(read(member, scope, name) || '[]');
+    const list: unknown = JSON.parse(value || '[]');
     return Array.isArray(list) ? list.map(String) : [];
   } catch {
     return [];
   }
 }
 
-export function writeList(member: GuildMember, scope: Scope, name: string, list: string[]): void {
-  // آخر 50 عنصراً فقط
-  write(member, scope, name, JSON.stringify(list.slice(-50)));
+export async function readList(member: GuildMember, scope: Scope, name: string): Promise<string[]> {
+  return parseList(await read(member, scope, name));
 }
-`;
+
+// آخر 50 عنصراً فقط
+export async function addItem(member: GuildMember, scope: Scope, name: string, item: string): Promise<void> {
+  await update(member, scope, name, (old) => JSON.stringify([...parseList(old), item].slice(-50)));
+}
+
+export async function removeItem(member: GuildMember, scope: Scope, name: string, item: string): Promise<void> {
+  await update(member, scope, name, (old) => JSON.stringify(parseList(old).filter((x) => x !== item)));
+}`;
+
+export const postgres = `import type { GuildMember } from 'discord.js';
+import pg from 'pg';
+
+type Scope = 'member' | 'guild' | 'global';
+type Row = Record<string, unknown>;
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error('DATABASE_URL is missing in .env');
+const pool = new pg.Pool({ connectionString: url });
+pool.on('error', (error) => console.error(error));
+
+export const ID_COLUMN = 'SERIAL PRIMARY KEY';
+
+export async function query(sql: string, params: (string | number)[] = []): Promise<Row[]> {
+  let index = 0;
+  const result = await pool.query(sql.replace(/[?]/g, () => '$' + ++index), params);
+  return result.rows as Row[];
+}
+
+await query(
+  'CREATE TABLE IF NOT EXISTS vars (owner TEXT, name TEXT, value TEXT, PRIMARY KEY (owner, name))',
+);
+
+const SELECT = 'SELECT value FROM vars WHERE owner = $1 AND name = $2';
+const ENSURE = "INSERT INTO vars (owner, name, value) VALUES ($1, $2, '') ON CONFLICT DO NOTHING";
+const SAVE = 'UPDATE vars SET value = $3 WHERE owner = $1 AND name = $2';
+
+async function get(key: string, name: string): Promise<string> {
+  const rows = await query('SELECT value FROM vars WHERE owner = ? AND name = ?', [key, name]);
+  return rows[0] ? String(rows[0].value) : '';
+}
+
+async function set(key: string, name: string, value: string): Promise<void> {
+  await query(
+    'INSERT INTO vars (owner, name, value) VALUES (?, ?, ?) ON CONFLICT (owner, name) DO UPDATE SET value = EXCLUDED.value',
+    [key, name, value],
+  );
+}
+
+async function transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+// قفل الصف يمنع تعديلين متزامنين
+async function locked(client: pg.PoolClient, key: string, name: string): Promise<string> {
+  await client.query(ENSURE, [key, name]);
+  const result = await client.query<{ value: string }>(SELECT + ' FOR UPDATE', [key, name]);
+  return result.rows[0]?.value ?? '';
+}
+
+export async function update(
+  member: GuildMember,
+  scope: Scope,
+  name: string,
+  change: (old: string) => string,
+): Promise<string> {
+  const key = owner(member, scope);
+  return transaction(async (client) => {
+    const value = change(await locked(client, key, name));
+    await client.query(SAVE, [key, name, value]);
+    return value;
+  });
+}
+
+export async function transfer(member: GuildMember, to: GuildMember, amount: number): Promise<boolean> {
+  const from = owner(member, 'member');
+  const target = owner(to, 'member');
+  if (!Number.isSafeInteger(amount) || amount <= 0 || from === target) return false;
+  return transaction(async (client) => {
+    // القفل بترتيب ثابت يمنع التعطل المتبادل
+    const balances: Record<string, number> = {};
+    for (const key of [from, target].sort()) balances[key] = Number(await locked(client, key, 'coins'));
+    if (balances[from]! < amount) return false;
+    await client.query(SAVE, [from, 'coins', String(balances[from]! - amount)]);
+    await client.query(SAVE, [target, 'coins', String(balances[target]! + amount)]);
+    return true;
+  });
+}
+
+const owner = (member: GuildMember, scope: Scope) =>
+  scope === 'global' ? '*' : scope === 'guild' ? member.guild.id : member.guild.id + ':' + member.id;
+
+// الواجهة غير متزامنة حتى يمكن استبدال قاعدة البيانات دون تغيير المعالجات
+export async function read(member: GuildMember, scope: Scope, name: string): Promise<string> {
+  return get(owner(member, scope), name);
+}
+
+export async function write(member: GuildMember, scope: Scope, name: string, value: string): Promise<void> {
+  await set(owner(member, scope), name, value);
+}
+
+export async function add(member: GuildMember, scope: Scope, name: string, amount: number): Promise<number> {
+  return Number(await update(member, scope, name, (old) => String(Number(old) + amount)));
+}
+
+function parseList(value: string): string[] {
+  try {
+    const list: unknown = JSON.parse(value || '[]');
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function readList(member: GuildMember, scope: Scope, name: string): Promise<string[]> {
+  return parseList(await read(member, scope, name));
+}
+
+// آخر 50 عنصراً فقط
+export async function addItem(member: GuildMember, scope: Scope, name: string, item: string): Promise<void> {
+  await update(member, scope, name, (old) => JSON.stringify([...parseList(old), item].slice(-50)));
+}
+
+export async function removeItem(member: GuildMember, scope: Scope, name: string, item: string): Promise<void> {
+  await update(member, scope, name, (old) => JSON.stringify(parseList(old).filter((x) => x !== item)));
+}`;
 
 export const moderation = `import type { Context } from './context.js';
 
@@ -353,20 +570,21 @@ export async function closeTicket(interaction: ButtonInteraction<'cached'>): Pro
 `;
 
 export const economy = `import type { Context } from './context.js';
-import { read, transfer, write } from './database.js';
+import { add, transfer, update } from './database.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
 export async function claimDaily(ctx: Context, amount: number): Promise<void> {
-  const last = Number(read(ctx.member, 'member', 'daily_at'));
-  const wait = last + DAY - Date.now();
+  let wait = 0;
+  await update(ctx.member, 'member', 'daily_at', (old) => {
+    wait = Number(old) + DAY - Date.now();
+    return wait > 0 ? old : String(Date.now());
+  });
   if (wait > 0) {
     await ctx.send({ content: 'عد بعد ' + Math.ceil(wait / 3_600_000) + ' ساعة.' });
     return;
   }
-  write(ctx.member, 'member', 'daily_at', String(Date.now()));
-  const coins = Number(read(ctx.member, 'member', 'coins')) + amount;
-  write(ctx.member, 'member', 'coins', String(coins));
+  const coins = await add(ctx.member, 'member', 'coins', amount);
   await ctx.send({ content: 'حصلت على ' + amount + '. رصيدك ' + coins });
 }
 
@@ -375,7 +593,7 @@ export async function pay(ctx: Context): Promise<boolean> {
   let problem = '';
   if (!target || !amount) problem = 'حدد العضو والمبلغ.';
   else if (target.id === member.id || target.user.bot) problem = 'لا يمكن التحويل إلى هذا العضو.';
-  else if (!transfer(member, target, amount)) problem = 'رصيدك لا يكفي.';
+  else if (!(await transfer(member, target, amount))) problem = 'رصيدك لا يكفي.';
   if (problem) await ctx.send({ content: problem });
   return !problem;
 }
@@ -385,36 +603,31 @@ export const giveaways = `import { randomInt } from 'node:crypto';
 import { ButtonStyle, ComponentType, MessageFlags } from 'discord.js';
 import type { ButtonInteraction, Client } from 'discord.js';
 import type { Context } from './context.js';
-import { db } from './database.js';
+import { ID_COLUMN, query } from './database.js';
 
-db.exec(
-  'CREATE TABLE IF NOT EXISTS giveaways (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT, prize TEXT, winners INTEGER, ends INTEGER, done INTEGER DEFAULT 0); ' +
-    'CREATE TABLE IF NOT EXISTS entries (giveaway INTEGER, user TEXT, PRIMARY KEY (giveaway, user))',
+await query(
+  'CREATE TABLE IF NOT EXISTS giveaways (id ' + ID_COLUMN + ', channel TEXT, prize TEXT, winners INTEGER, ends BIGINT, done INTEGER DEFAULT 0)',
 );
+await query('CREATE TABLE IF NOT EXISTS entries (giveaway INTEGER, "user" TEXT, PRIMARY KEY (giveaway, "user"))');
 
 export async function startGiveaway(ctx: Context, prize: string, winners: number, minutes: number) {
   const ends = Date.now() + minutes * 60_000;
-  const id = Number(
-    db
-      .prepare('INSERT INTO giveaways (prize, winners, ends) VALUES (?, ?, ?)')
-      .run(prize, winners, ends).lastInsertRowid,
-  );
+  const [row] = await query('INSERT INTO giveaways (prize, winners, ends) VALUES (?, ?, ?) RETURNING id', [prize, winners, ends]);
+  const id = Number(row?.id);
   const button = { type: ComponentType.Button, style: ButtonStyle.Success, label: 'شارك', custom_id: 'gw:' + id } as const;
   const message = (await ctx.send({
     content: '🎉 ' + prize + ' — تنتهي <t:' + Math.floor(ends / 1000) + ':R>',
     components: [{ type: ComponentType.ActionRow, components: [button] }],
     allowedMentions: { parse: [] },
   })) as { channelId: string };
-  db.prepare('UPDATE giveaways SET channel = ? WHERE id = ?').run(message.channelId, id);
+  await query('UPDATE giveaways SET channel = ? WHERE id = ?', [message.channelId, id]);
 }
 
 export async function joinGiveaway(interaction: ButtonInteraction): Promise<void> {
   const id = Number(interaction.customId.slice(3));
-  const open = db
-    .prepare('SELECT 1 FROM giveaways WHERE id = ? AND done = 0 AND ends > ?')
-    .get(id, Date.now());
+  const open = (await query('SELECT 1 FROM giveaways WHERE id = ? AND done = 0 AND ends > ?', [id, Date.now()])).length > 0;
   if (open) {
-    db.prepare('INSERT OR IGNORE INTO entries VALUES (?, ?)').run(id, interaction.user.id);
+    await query('INSERT INTO entries (giveaway, "user") VALUES (?, ?) ON CONFLICT DO NOTHING', [id, interaction.user.id]);
   }
   await interaction.reply({
     content: open ? 'تم تسجيلك.' : 'انتهت المسابقة.',
@@ -423,15 +636,13 @@ export async function joinGiveaway(interaction: ButtonInteraction): Promise<void
 }
 
 export async function finishGiveaways(client: Client): Promise<void> {
-  const due = db.prepare('SELECT * FROM giveaways WHERE done = 0 AND ends <= ?').all(Date.now());
+  const due = await query('SELECT * FROM giveaways WHERE done = 0 AND ends <= ?', [Date.now()]);
   for (const row of due) {
     const id = Number(row.id);
     // تُعلَّم منتهية قبل الإعلان حتى لا يتكرر السحب
-    db.prepare('UPDATE giveaways SET done = 1 WHERE id = ?').run(id);
-    const users = db
-      .prepare('SELECT user FROM entries WHERE giveaway = ?')
-      .all(id)
-      .map((entry) => String(entry.user));
+    const claimed = await query('UPDATE giveaways SET done = 1 WHERE id = ? AND done = 0 RETURNING id', [id]);
+    if (!claimed.length) continue;
+    const users = (await query('SELECT "user" FROM entries WHERE giveaway = ?', [id])).map((entry) => String(entry.user));
     const winners: string[] = [];
     while (users.length && winners.length < Number(row.winners)) {
       winners.push(...users.splice(randomInt(users.length), 1));
@@ -448,5 +659,155 @@ export async function finishGiveaways(client: Client): Promise<void> {
       console.error(error);
     }
   }
+}
+`;
+
+export const stats = `import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import type { Guild } from 'discord.js';
+
+// يسمح Discord بتغيير اسم القناة مرتين كل 10 دقائق تقريباً
+const INTERVAL = 6 * 60 * 1000;
+const last = new Map<string, number>();
+const pending = new Set<string>();
+
+export async function updateStats(guild: Guild, prefix: string): Promise<void> {
+  const key = guild.id + ':' + prefix;
+  if (pending.has(key)) return;
+  const wait = (last.get(key) ?? 0) + INTERVAL - Date.now();
+  if (wait > 0) {
+    // تحديث مؤجل واحد يلتقط كل التغييرات اللاحقة
+    pending.add(key);
+    setTimeout(() => {
+      pending.delete(key);
+      void updateStats(guild, prefix).catch(console.error);
+    }, wait);
+    return;
+  }
+  last.set(key, Date.now());
+  const name = prefix + ': ' + guild.memberCount;
+  const channel = guild.channels.cache.find(
+    (c) => c.type === ChannelType.GuildVoice && c.name.startsWith(prefix + ': '),
+  );
+  if (channel) {
+    await channel.setName(name);
+  } else {
+    await guild.channels.create({
+      name,
+      type: ChannelType.GuildVoice,
+      permissionOverwrites: [{ id: guild.roles.everyone.id, deny: [PermissionFlagsBits.Connect] }],
+    });
+  }
+}
+`;
+
+export const scheduler = `import type { GuildMember } from 'discord.js';
+import type { Handler } from './context.js';
+import { update } from './database.js';
+
+interface Job {
+  id: string;
+  every: number;
+  handler: Handler;
+}
+
+const running = new Set<string>();
+
+// وقت آخر تشغيل محفوظ، فلا تعيد إعادة التشغيل ضبط المؤقت
+export async function tick(jobs: Job[], me: GuildMember, run: (handler: Handler) => Promise<void>) {
+  for (const job of jobs) {
+    const name = '__job:' + job.id;
+    const key = me.guild.id + name;
+    if (running.has(key)) continue;
+    let due = false;
+    await update(me, 'guild', name, (old) => {
+      // أول ظهور للمهمة يبدأ العد فقط
+      due = !!old && Date.now() - Number(old) >= job.every;
+      return due || !old ? String(Date.now()) : old;
+    });
+    if (!due) continue;
+    running.add(key);
+    void run(job.handler).finally(() => running.delete(key));
+  }
+}
+`;
+
+export const request = `import { lookup } from 'node:dns';
+import { request as send } from 'node:https';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
+
+const blocked = new BlockList();
+for (const [network, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3],
+] as const) {
+  blocked.addSubnet(network, bits, 'ipv4');
+}
+
+export function isPublic(address: string): boolean {
+  if (isIP(address) === 4) return !blocked.check(address, 'ipv4');
+  // IPv6 العام فقط، دون 6to4 و Teredo
+  return /^[23][0-9a-f]{3}:/i.test(address) && !/^(2002:|2001:0{0,4}:)/i.test(address);
+}
+
+// الفحص عند الاتصال نفسه، فلا يفيد تغيير DNS بعد التحقق
+const safeLookup: LookupFunction = (hostname, options, callback) => {
+  lookup(hostname, { all: true }, (error, addresses) => {
+    const first = addresses?.[0];
+    if (error || !first || !addresses.every((a) => isPublic(a.address))) {
+      callback(error ?? new Error('Blocked address'), '', 4);
+    } else if (options.all) callback(null, addresses);
+    else callback(null, first.address, first.family);
+  });
+};
+
+export function request(
+  method: string,
+  url: string,
+  content: string | undefined,
+  secret: string | undefined,
+): Promise<{ ok: boolean; text: string }> {
+  return new Promise((resolve) => {
+    const fail = (error: unknown) => {
+      console.error(error);
+      resolve({ ok: false, text: '' });
+    };
+    try {
+      const target = new URL(url);
+      const host = target.hostname.replace(/^\\[|\\]$/g, '');
+      if (target.protocol !== 'https:' || (isIP(host) && !isPublic(host))) throw new Error('Blocked URL');
+      const body = content === undefined ? undefined : JSON.stringify({ content, text: content });
+      const req = send(
+        target,
+        {
+          method,
+          lookup: safeLookup,
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            ...(body ? { 'content-type': 'application/json' } : {}),
+            ...(secret ? { authorization: 'Bearer ' + secret } : {}),
+          },
+        },
+        (res) => {
+          // لا تتبع التحويلات، والرد محدود الحجم
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > 65_536) req.destroy(new Error('Response too large'));
+            else chunks.push(chunk);
+          });
+          res.on('error', fail);
+          res.on('end', () => {
+            const status = res.statusCode ?? 0;
+            resolve({ ok: status >= 200 && status < 300, text: Buffer.concat(chunks).toString('utf8') });
+          });
+        },
+      );
+      req.on('error', fail);
+      req.end(body);
+    } catch (error) {
+      fail(error);
+    }
+  });
 }
 `;

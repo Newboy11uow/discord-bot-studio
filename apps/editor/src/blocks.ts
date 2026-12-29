@@ -40,6 +40,12 @@ const labels = {
     action_daily: 'امنح مكافأة يومية %1',
     action_transfer: 'حوّل العملات للعضو',
     action_giveaway: 'مسابقة على %1 فائزون %2 لمدة %3 دقيقة',
+    action_update_stats: 'حدّث قناة العدد بعنوان %1',
+    event_schedule: 'كل %1 دقيقة',
+    event_modal_command: 'عند أمر بنموذج / %1 العنوان %2 السؤال %3',
+    action_http: 'طلب %1 إلى %2 المحتوى %3 متغير السر %4',
+    event_user_menu: 'من قائمة العضو: %1',
+    event_message_menu: 'من قائمة الرسالة: %1',
     notBot: 'ليس بوتاً',
     bot: 'بوتاً',
   },
@@ -80,6 +86,12 @@ const labels = {
     action_daily: 'Daily reward %1',
     action_transfer: 'Transfer coins to member',
     action_giveaway: 'Giveaway of %1, %2 winners, %3 minutes',
+    action_update_stats: 'Update count channel titled %1',
+    event_schedule: 'Every %1 minutes',
+    event_modal_command: 'On form command / %1 title %2 question %3',
+    action_http: '%1 request to %2 body %3 secret variable %4',
+    event_user_menu: 'From member menu: %1',
+    event_message_menu: 'From message menu: %1',
     notBot: 'not a bot',
     bot: 'a bot',
   },
@@ -330,9 +342,68 @@ export function defineBlocks(locale: Locale) {
         { type: 'field_number', name: 'MINUTES', value: 60, min: 1, max: 43200, precision: 1 },
       ],
     },
+    {
+      type: 'action_update_stats',
+      colour: 200,
+      ...link,
+      args0: [{ type: 'field_input', name: 'PREFIX', text: 'الأعضاء' }],
+    },
+    {
+      type: 'event_schedule',
+      colour: 45,
+      hat: 'cap',
+      nextStatement: null,
+      args0: [
+        { type: 'field_number', name: 'MINUTES', value: 60, min: 1, max: 43200, precision: 1 },
+      ],
+    },
+    {
+      type: 'event_modal_command',
+      colour: 45,
+      hat: 'cap',
+      nextStatement: null,
+      args0: [
+        { type: 'field_input', name: 'NAME', text: 'feedback' },
+        { type: 'field_input', name: 'TITLE', text: 'أرسل رأيك' },
+        { type: 'field_input', name: 'LABEL', text: 'اكتب هنا' },
+      ],
+    },
+    {
+      type: 'action_http',
+      colour: 260,
+      ...link,
+      args0: [
+        menu('METHOD', ['GET', 'POST']),
+        { type: 'field_input', name: 'URL', text: 'https://example.com' },
+        { type: 'field_input', name: 'BODY', text: '-' },
+        { type: 'field_input', name: 'SECRET', text: '-' },
+      ],
+      message1: '%1',
+      args1: [{ type: 'input_statement', name: 'THEN' }],
+    },
+    {
+      type: 'event_user_menu',
+      colour: 45,
+      hat: 'cap',
+      nextStatement: null,
+      args0: [{ type: 'field_input', name: 'NAME', text: 'معلومات العضو' }],
+    },
+    {
+      type: 'event_message_menu',
+      colour: 45,
+      hat: 'cap',
+      nextStatement: null,
+      args0: [{ type: 'field_input', name: 'NAME', text: 'أبلغ عن الرسالة' }],
+    },
   ] as const;
   for (const def of defs) delete Blockly.Blocks[def.type];
-  const withElse = ['condition_member', 'condition_permission', 'condition_var', 'control_try'];
+  const withElse = [
+    'action_http',
+    'condition_member',
+    'condition_permission',
+    'condition_var',
+    'control_try',
+  ];
   Blockly.common.defineBlocksWithJsonArray(
     defs.map((d) => ({
       ...d,

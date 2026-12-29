@@ -4,6 +4,7 @@ import {
   loggingSystem,
   moderationSystem,
   pollSystem,
+  statsSystem,
   ticketSystem,
   verificationSystem,
   welcomeSystem,
@@ -55,6 +56,7 @@ const systems = [
   { build: xpSystem, ar: 'XP والمستويات', en: 'XP and levels' },
   { build: economySystem, ar: 'الاقتصاد', en: 'Economy' },
   { build: giveawaySystem, ar: 'المسابقات', en: 'Giveaways' },
+  { build: statsSystem, ar: 'إحصاءات السيرفر', en: 'Server stats' },
   { build: verificationSystem, ar: 'التحقق', en: 'Verification' },
 ];
 
@@ -62,6 +64,7 @@ export function App() {
   const [locale, setLocale] = useState<Locale>('ar');
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
+  const [database, setDatabase] = useState<'sqlite' | 'postgres'>('sqlite');
   const host = useRef<HTMLDivElement>(null);
   const workspace = useRef<Blockly.WorkspaceSvg | null>(null);
   const kept = useRef<EditorState>({});
@@ -118,7 +121,7 @@ export function App() {
 
   function exportZip() {
     const state = Blockly.serialization.workspaces.save(workspace.current!) as EditorState;
-    const result = compile(fromEditor(state, current.current));
+    const result = compile(fromEditor(state, current.current), { database });
     if (!result.ok) {
       setError(result.errors[0]!.message[locale]);
       return;
@@ -167,6 +170,15 @@ export function App() {
       <header>
         <button onClick={save}>{t.save}</button>
         <button onClick={exportZip}>ZIP</button>
+        <select
+          className="button"
+          aria-label={locale === 'ar' ? 'قاعدة البيانات' : 'Database'}
+          value={database}
+          onChange={(e) => setDatabase(e.target.value === 'postgres' ? 'postgres' : 'sqlite')}
+        >
+          <option value="sqlite">SQLite</option>
+          <option value="postgres">PostgreSQL</option>
+        </select>
         <select
           className="button"
           value=""

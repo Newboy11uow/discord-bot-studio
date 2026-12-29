@@ -11,7 +11,11 @@ import { compile, emitters } from '../src/index';
 
 // سلسلة واحدة تمر بكل أنواع القطع
 function sample(): Project {
-  const actions = registry.types().filter((t) => registry.get(t)!.category !== 'event');
+  // «أوقف التدفق» لا يقبل قطعة بعده، فيأتي آخر السلسلة
+  const actions = registry
+    .types()
+    .filter((t) => registry.get(t)!.category !== 'event')
+    .sort((x, y) => Number(x === 'control_stop') - Number(y === 'control_stop'));
   const ids = ['event_command', ...actions];
   return {
     ...emptyProject(),
@@ -74,6 +78,7 @@ describe('compiler', () => {
 
   it('matches the golden output and rejects loose blocks', () => {
     const result = compile(sample());
+    expect(result.ok).toBe(true);
     expect(result.ok && result.files['src/handlers.ts']).toMatchSnapshot();
     expect(compile({ ...sample(), connections: [] }).ok).toBe(false);
   });

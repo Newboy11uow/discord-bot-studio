@@ -348,3 +348,61 @@ export function giveawaySystem(): EditorState {
     },
   };
 }
+
+export function statsSystem(): EditorState {
+  const update = (key: string) => ({
+    id: `sys-stats-${key}-update`,
+    type: 'action_update_stats',
+    fields: { PREFIX: 'الأعضاء' },
+  });
+  return {
+    blocks: {
+      languageVersion: 0,
+      blocks: [
+        {
+          id: 'sys-stats-show',
+          type: 'event_command',
+          x: 3460,
+          y: 40,
+          fields: { NAME: 'stats' },
+          next: {
+            block: {
+              id: 'sys-stats-reply',
+              type: 'action_send_message',
+              fields: { TEXT: 'الأعضاء {members} | القنوات {channels} | الرتب {roles}' },
+            },
+          },
+        },
+        {
+          id: 'sys-stats-setup',
+          type: 'event_command',
+          x: 3460,
+          y: 200,
+          fields: { NAME: 'stats-setup' },
+          next: {
+            block: {
+              id: 'sys-stats-admin',
+              type: 'condition_permission',
+              fields: { PERMISSION: 'ManageGuild' },
+              inputs: { THEN: { block: update('setup') } },
+            },
+          },
+        },
+        {
+          id: 'sys-stats-join',
+          type: 'event_member_join',
+          x: 3460,
+          y: 380,
+          next: { block: update('join') },
+        },
+        {
+          id: 'sys-stats-leave',
+          type: 'event_member_leave',
+          x: 3460,
+          y: 500,
+          next: { block: update('leave') },
+        },
+      ],
+    },
+  };
+}
