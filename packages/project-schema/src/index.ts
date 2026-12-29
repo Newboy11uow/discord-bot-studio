@@ -1,34 +1,54 @@
-export const FORMAT_VERSION = 1;
+import { registry, type Message, type Slot } from '@dbs/block-registry';
+import { z } from 'zod';
 
-// الحقول المسموحة لكل قطعة وقيمها الافتراضية
-export const BLOCKS = {
-  event_member_join: {},
-  action_send_message: { TEXT: 'أهلاً بك' },
-  condition_member: { CHECK: 'NOT_BOT' },
-  action_give_role: { ROLE: 'Member' },
-  action_wait: { SECONDS: 5 },
-} as const;
+export const FORMAT_VERSION = 2;
+export type { Slot };
 
-export type BlockType = keyof typeof BLOCKS;
-export type Fields = Record<string, string | number>;
-export type Slot = 'next' | 'then';
-export interface ProjectNode {
-  id: string;
-  type: BlockType;
-  fields: Fields;
-  x?: number;
-  y?: number;
-}
-export interface Connection {
-  from: string;
-  to: string;
-  slot: Slot;
-}
-export interface Project {
-  formatVersion: typeof FORMAT_VERSION;
-  nodes: ProjectNode[];
-  connections: Connection[];
-}
+const id = z.string().min(1);
+const bag = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
+const schema = z.object({
+  formatVersion: z.literal(FORMAT_VERSION),
+  metadata: z.object({ name: z.string().min(1).max(100) }),
+  bot: z.object({ intents: z.array(z.string()) }),
+  nodes: z.array(
+    z.object({
+      id,
+      type: z.string(),
+      version: z.number().int(),
+      fields: z.record(z.string(), z.union([z.string(), z.number()])),
+      x: z.number().optional(),
+      y: z.number().optional(),
+    }),
+  ),
+  connections: z.array(z.object({ from: id, to: id, slot: z.enum(['next', 'then', 'else']) })),
+  variables: z.array(
+    z.object({
+      id,
+      name: z.string().min(1),
+      scope: z.enum(['flow', 'global', 'guild', 'member']),
+      valueType: z.enum(['string', 'number', 'boolean']),
+      initial: z.union([z.string(), z.number(), z.boolean()]),
+    }),
+  ),
+  functions: z.array(z.object({ id, name: z.string().min(1), entry: id })),
+  systems: z.array(z.object({ id, type: z.string(), version: z.number().int(), config: bag })),
+  integrations: z.array(z.object({ id, type: z.string(), name: z.string(), config: bag })),
+});
+export type Project = z.infer<typeof schema>;
+export type ProjectNode = Project['nodes'][number];
+export type Fields = ProjectNode['fields'];
+
+export const emptyProject = (): Project => ({
+  formatVersion: FORMAT_VERSION,
+  metadata: { name: 'bot' },
+  bot: { intents: [] },
+  nodes: [],
+  connections: [],
+  variables: [],
+  functions: [],
+  systems: [],
+  integrations: [],
+});
 
 // شكل الحالة التي يقرأها ويكتبها المحرر
 export interface EditorBlock {
@@ -36,25 +56,35 @@ export interface EditorBlock {
   type: string;
   x?: number;
   y?: number;
+  collapsed?: boolean;
   fields?: Fields;
-  inputs?: { THEN?: { block?: EditorBlock } };
+  inputs?: { THEN?: { block?: EditorBlock }; ELSE?: { block?: EditorBlock } };
   next?: { block?: EditorBlock };
 }
 export interface EditorState {
   blocks?: { languageVersion: number; blocks: EditorBlock[] };
 }
 
-export function fromEditor(state: EditorState): Project {
-  const project: Project = { formatVersion: FORMAT_VERSION, nodes: [], connections: [] };
+export function fromEditor(state: EditorState, base: Project = emptyProject()): Project {
+  const project: Project = { ...base, nodes: [], connections: [] };
+  const intents = new Set<string>();
   const visit = (block: EditorBlock): string => {
     const { id, type, x, y } = block;
-    if (!id || !(type in BLOCKS)) throw new Error(`قطعة غير معروفة: ${type}`);
-    const node: ProjectNode = { id, type: type as BlockType, fields: { ...block.fields } };
+    const definition = registry.get(type);
+    if (!id || !definition) throw new Error(`قطعة غير معروفة: ${type}`);
+    definition.intents.forEach((i) => intents.add(i));
+    const node: ProjectNode = {
+      id,
+      type,
+      version: definition.version,
+      fields: { ...block.fields },
+    };
     if (x !== undefined) node.x = x;
     if (y !== undefined) node.y = y;
     project.nodes.push(node);
     const children = [
       ['then', block.inputs?.THEN?.block],
+      ['else', block.inputs?.ELSE?.block],
       ['next', block.next?.block],
     ] as const;
     for (const [slot, child] of children) {
@@ -63,66 +93,132 @@ export function fromEditor(state: EditorState): Project {
     return id;
   };
   state.blocks?.blocks.forEach(visit);
+  project.bot = { intents: [...intents] };
   return project;
 }
 
 export function toEditor(project: Project): EditorState {
   const blocks = new Map<string, EditorBlock>(
-    project.nodes.map(({ fields, ...node }) => [node.id, { ...node, fields: { ...fields } }]),
+    project.nodes.map((n) => {
+      const block: EditorBlock = { id: n.id, type: n.type, fields: { ...n.fields } };
+      if (n.x !== undefined) block.x = n.x;
+      if (n.y !== undefined) block.y = n.y;
+      return [n.id, block];
+    }),
   );
   const children = new Set<string>();
   for (const { from, to, slot } of project.connections) {
     const parent = blocks.get(from);
     const child = blocks.get(to);
     if (!parent || !child) throw new Error('اتصال يشير إلى قطعة غير موجودة');
-    if (slot === 'then') parent.inputs = { THEN: { block: child } };
-    else parent.next = { block: child };
+    if (slot === 'next') parent.next = { block: child };
+    else parent.inputs = { ...parent.inputs, [slot.toUpperCase()]: { block: child } };
     children.add(to);
   }
   const roots = [...blocks.values()].filter((b) => !children.has(b.id as string));
   return { blocks: { languageVersion: 0, blocks: roots } };
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
+export interface ProjectError {
+  code: 'json' | 'version' | 'shape' | 'block' | 'field' | 'connection' | 'reference' | 'secret';
+  path: string;
+  message: Message;
+}
+export type ParseResult = { ok: true; project: Project } | { ok: false; errors: ProjectError[] };
 
-export function parseProject(json: string): Project {
-  const fail = (): never => {
-    throw new Error('ملف المشروع تالف أو غير مدعوم');
-  };
-  const data: unknown = JSON.parse(json);
-  if (!isObject(data) || data.formatVersion !== FORMAT_VERSION) return fail();
-  const { nodes, connections } = data;
-  if (!Array.isArray(nodes) || !Array.isArray(connections)) return fail();
+const messages: Record<ProjectError['code'], Message> = {
+  json: { ar: 'الملف ليس JSON صالحاً', en: 'The file is not valid JSON' },
+  version: { ar: 'إصدار المشروع غير مدعوم', en: 'Unsupported project version' },
+  shape: { ar: 'بيانات المشروع ناقصة أو خاطئة', en: 'Project data is missing or wrong' },
+  block: { ar: 'قطعة أو إصدار غير مدعوم', en: 'Unsupported block or version' },
+  field: { ar: 'قيمة غير صحيحة في قطعة', en: 'A block has an invalid value' },
+  connection: { ar: 'اتصال غير مسموح بين القطع', en: 'These blocks cannot be connected' },
+  reference: { ar: 'معرّف مكرر أو مفقود', en: 'Duplicate or missing id' },
+  secret: { ar: 'لا تحفظ الأسرار داخل المشروع', en: 'Do not store secrets in the project' },
+};
+const error = (code: ProjectError['code'], path = ''): ProjectError => ({
+  code,
+  path,
+  message: messages[code],
+});
 
-  const types = new Map<string, BlockType>();
-  for (const n of nodes as unknown[]) {
-    if (!isObject(n) || typeof n.id !== 'string' || typeof n.type !== 'string') return fail();
-    if (!Object.hasOwn(BLOCKS, n.type) || types.has(n.id) || !isObject(n.fields)) return fail();
-    const defaults: Fields = BLOCKS[n.type as BlockType];
-    const fields = Object.entries(n.fields);
-    if (fields.some(([k, v]) => !Object.hasOwn(defaults, k) || typeof v !== typeof defaults[k]))
-      return fail();
-    if ([n.x, n.y].some((v) => v !== undefined && typeof v !== 'number')) return fail();
-    types.set(n.id, n.type as BlockType);
+// كل ترحيل يرفع الإصدار درجة واحدة
+const migrations: Record<number, (old: Record<string, unknown>) => Record<string, unknown>> = {
+  1: (old) => ({
+    ...emptyProject(),
+    ...old,
+    formatVersion: 2,
+    bot: {
+      intents:
+        Array.isArray(old.nodes) && old.nodes.some((n) => n?.type === 'event_member_join')
+          ? ['GuildMembers']
+          : [],
+    },
+    nodes: Array.isArray(old.nodes) ? old.nodes.map((n) => ({ ...n, version: 1 })) : old.nodes,
+  }),
+};
+
+export function parseProject(json: string): ParseResult {
+  const fail = (...errors: ProjectError[]): ParseResult => ({ ok: false, errors });
+  let data: Record<string, unknown>;
+  try {
+    data = Object(JSON.parse(json)) as Record<string, unknown>;
+    for (let step; (step = migrations[data.formatVersion as number]);) data = step(data);
+  } catch {
+    return fail(error('json'));
+  }
+  if (data.formatVersion !== FORMAT_VERSION) return fail(error('version'));
+  const result = schema.safeParse(data);
+  if (!result.success)
+    return fail(...result.error.issues.map((i) => error('shape', i.path.join('.'))));
+  const project = result.data;
+  const errors: ProjectError[] = [];
+
+  const types = new Map<string, string>();
+  for (const node of project.nodes) {
+    const definition = registry.get(node.type);
+    if (types.has(node.id)) errors.push(error('reference', node.id));
+    types.set(node.id, node.type);
+    if (!definition || definition.version !== node.version) {
+      errors.push(error('block', node.id));
+      continue;
+    }
+    const names = new Set([...Object.keys(definition.fields), ...Object.keys(node.fields)]);
+    for (const name of names) {
+      // الحقل الغائب يأخذ القيمة الافتراضية في المحرر
+      const value = node.fields[name];
+      const valid = value === undefined || definition.fields[name]?.schema.safeParse(value).success;
+      if (!valid) errors.push(error('field', `${node.id}.${name}`));
+    }
   }
 
   const parentOf = new Map<string, string>();
   const usedSlots = new Set<string>();
-  for (const c of connections as unknown[]) {
-    if (!isObject(c) || typeof c.from !== 'string' || typeof c.to !== 'string') return fail();
-    const from = types.get(c.from);
-    const to = types.get(c.to);
-    const key = JSON.stringify([c.from, c.slot]);
-    if (!from || !to || to === 'event_member_join' || parentOf.has(c.to)) return fail();
-    if (c.slot !== 'next' && !(c.slot === 'then' && from === 'condition_member')) return fail();
-    if (usedSlots.has(key)) return fail();
-    // منع الحلقات
-    for (let id: string | undefined = c.from; id; id = parentOf.get(id)) {
-      if (id === c.to) return fail();
+  for (const { from, to, slot } of project.connections) {
+    const key = JSON.stringify([from, slot]);
+    let cycle = false;
+    for (let at: string | undefined = from; at && !cycle; at = parentOf.get(at)) cycle = at === to;
+    const allowed = registry.canConnect(types.get(from) ?? '', slot, types.get(to) ?? '');
+    if (!allowed || cycle || parentOf.has(to) || usedSlots.has(key)) {
+      errors.push(error('connection', `${from}>${to}`));
+      continue;
     }
     usedSlots.add(key);
-    parentOf.set(c.to, c.from);
+    parentOf.set(to, from);
   }
-  return data as unknown as Project;
+
+  for (const list of [
+    project.variables,
+    project.functions,
+    project.systems,
+    project.integrations,
+  ]) {
+    if (new Set(list.map((item) => item.id)).size !== list.length) errors.push(error('reference'));
+  }
+  for (const f of project.functions) if (!types.has(f.entry)) errors.push(error('reference', f.id));
+  for (const item of [...project.systems, ...project.integrations]) {
+    if (Object.keys(item.config).some((k) => /token|secret|password|api_?key/i.test(k)))
+      errors.push(error('secret', item.id));
+  }
+  return errors.length ? fail(...errors) : { ok: true, project };
 }

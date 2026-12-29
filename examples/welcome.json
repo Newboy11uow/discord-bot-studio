@@ -1,0 +1,14 @@
+{
+  "formatVersion": 2,
+  "metadata": { "name": "welcome" },
+  "bot": { "intents": ["GuildMembers"] },
+  "nodes": [
+    { "id": "join", "type": "event_member_join", "version": 1, "fields": {}, "x": 40, "y": 40 },
+    { "id": "hello", "type": "action_send_message", "version": 1, "fields": { "TEXT": "أهلاً بك" } }
+  ],
+  "connections": [{ "from": "join", "to": "hello", "slot": "next" }],
+  "variables": [],
+  "functions": [],
+  "systems": [],
+  "integrations": []
+}

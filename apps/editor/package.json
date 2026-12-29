@@ -13,7 +13,11 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "@dbs/project-schema": "workspace:*",
-    "blockly": "^12.0.0"
+    "blockly": "^12.0.0",
+    "@dbs/block-registry": "workspace:*",
+    "@dbs/compiler": "workspace:*",
+    "fflate": "^0.8.2",
+    "@dbs/systems": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

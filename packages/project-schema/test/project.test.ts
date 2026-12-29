@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { fromEditor, parseProject, toEditor, type EditorState } from '../src/index';
 
 const state: EditorState = {
@@ -27,17 +28,42 @@ const state: EditorState = {
 };
 
 describe('project format', () => {
+  const codes = (value: unknown) => {
+    const result = parseProject(JSON.stringify(value));
+    return result.ok ? [] : result.errors.map((e) => e.code);
+  };
+
   it('keeps every connection through save and load', () => {
     const saved = fromEditor(state);
-    const loaded = parseProject(JSON.stringify(saved));
-    expect(fromEditor(toEditor(loaded))).toEqual(saved);
-    expect(saved.connections).toHaveLength(3);
+    const result = parseProject(JSON.stringify(saved));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(fromEditor(toEditor(result.project), result.project)).toEqual(saved);
   });
 
-  it('rejects cycles and unknown versions', () => {
-    const saved = fromEditor(state);
-    saved.connections.push({ from: 'd', to: 'b', slot: 'next' });
-    expect(() => parseProject(JSON.stringify(saved))).toThrow();
-    expect(() => parseProject('{"formatVersion":9}')).toThrow();
+  it('reports each kind of error', () => {
+    const base = fromEditor(state);
+    expect(codes({ formatVersion: 9 })).toEqual(['version']);
+    expect(codes({ ...base, metadata: {} })).toContain('shape');
+    expect(
+      codes({ ...base, connections: [...base.connections, { from: 'd', to: 'b', slot: 'next' }] }),
+    ).toContain('connection');
+    const node = { id: 'z', type: 'action_wait', version: 1, fields: { SECONDS: -1 } };
+    expect(codes({ ...base, nodes: [...base.nodes, node] })).toEqual(['field']);
+    const integration = { id: 'i', type: 'http', name: 'x', config: { apiKey: 'x' } };
+    expect(codes({ ...base, integrations: [integration] })).toEqual(['secret']);
+  });
+
+  it('migrates version 1 and accepts the example', () => {
+    const old = {
+      formatVersion: 1,
+      nodes: [{ id: 'a', type: 'event_member_join', fields: {} }],
+      connections: [],
+    };
+    expect(codes(old)).toEqual([]);
+    const example = readFileSync(
+      new URL('../../../examples/welcome.json', import.meta.url),
+      'utf8',
+    );
+    expect(parseProject(example).ok).toBe(true);
   });
 });

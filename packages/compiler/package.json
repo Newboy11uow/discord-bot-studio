@@ -1,0 +1,9 @@
+{
+  "name": "@dbs/compiler",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": { "@dbs/block-registry": "workspace:*", "@dbs/project-schema": "workspace:*" },
+  "devDependencies": { "discord.js": "^14.25.1", "fflate": "^0.8.2" }
+}
