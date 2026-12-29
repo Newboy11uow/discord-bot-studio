@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.15.0",
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "pnpm --filter @dbs/editor dev",
     "build": "pnpm --filter @dbs/editor build",
@@ -13,11 +15,16 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
     "@eslint/js": "^9.0.0",
     "eslint": "^9.0.0",
     "prettier": "^3.0.0",
     "typescript": "~5.9.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.2.0"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1"
   }
 }
