@@ -1,0 +1,47 @@
+:root {
+  color-scheme: light dark;
+  font-family: 'Segoe UI', 'Noto Sans Arabic', Tahoma, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem;
+}
+
+button,
+.button,
+input[type='search'] {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0.5rem 0.8rem;
+  font: inherit;
+  border: 1px solid GrayText;
+  border-radius: 8px;
+}
+
+input[type='search'] {
+  flex: 1;
+  min-width: 10rem;
+}
+
+p {
+  margin: 0;
+  padding-inline: 0.5rem;
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+}

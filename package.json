@@ -1,0 +1,23 @@
+{
+  "name": "discord-bot-studio",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.15.0",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "dev": "pnpm --filter @dbs/editor dev",
+    "build": "pnpm --filter @dbs/editor build",
+    "lint": "eslint . && prettier --check \"{apps,packages}/**/*.{ts,tsx,css}\"",
+    "format": "prettier --write \"{apps,packages}/**/*.{ts,tsx,css}\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "eslint": "^9.0.0",
+    "prettier": "^3.0.0",
+    "typescript": "~5.9.0",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^3.2.0"
+  }
+}
