@@ -17,7 +17,8 @@
     "@dbs/block-registry": "workspace:*",
     "@dbs/compiler": "workspace:*",
     "fflate": "^0.8.2",
-    "@dbs/systems": "workspace:*"
+    "@dbs/systems": "workspace:*",
+    "@dbs/plugins": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

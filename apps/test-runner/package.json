@@ -1,0 +1,13 @@
+{
+  "name": "@dbs/test-runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "tsx src/cli.ts" },
+  "dependencies": {
+    "@dbs/compiler": "workspace:*",
+    "@dbs/plugins": "workspace:*",
+    "@dbs/project-schema": "workspace:*"
+  },
+  "devDependencies": { "tsx": "^4.0.0" }
+}

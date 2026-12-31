@@ -17,6 +17,7 @@ export interface BlockDefinition {
   outputs: readonly Slot[];
   fields: Record<string, FieldDefinition>;
   intents: readonly string[];
+  needsMember?: boolean;
   docs: Message;
 }
 
@@ -28,6 +29,10 @@ export function createRegistry(definitions: readonly BlockDefinition[]) {
   }
   return {
     get: (type: string) => map.get(type),
+    register(d: BlockDefinition) {
+      if (map.has(d.type)) throw new Error(`Duplicate block: ${d.type}`);
+      map.set(d.type, d);
+    },
     types: () => [...map.keys()],
     canConnect(from: string, slot: string, to: string): boolean {
       return !!map.get(from)?.outputs.some((s) => s === slot) && !!map.get(to)?.acceptsPrevious;
@@ -61,7 +66,24 @@ const block = (
   en: string,
 ): BlockDefinition => ({ ...action, type, category: 'logic', fields, outputs, docs: { ar, en } });
 
+const check = (value: string): FieldDefinition => ({
+  schema: z.enum(['NOT_BOT', 'BOT', 'Administrator', 'ManageGuild', 'ManageRoles']),
+  default: value,
+});
+
 export const registry = createRegistry([
+  {
+    ...action,
+    type: 'condition_combine',
+    category: 'logic',
+    outputs: ['next', 'then', 'else'],
+    fields: {
+      A: check('NOT_BOT'),
+      JOIN: { schema: z.enum(['AND', 'OR']), default: 'AND' },
+      B: check('ManageGuild'),
+    },
+    docs: { ar: 'يجمع شرطين بـ «و» أو «أو»', en: 'Combines two checks' },
+  },
   {
     type: 'event_user_menu',
     version: 1,

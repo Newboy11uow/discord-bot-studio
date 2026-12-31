@@ -1,3 +1,130 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`compiler > matches the golden output and rejects loose blocks 1`] = `false`;
+exports[`compiler > matches the golden output and rejects loose blocks 1`] = `
+"import { ButtonStyle, ComponentType } from 'discord.js';
+import type { Handler } from './context.js';
+import { add, addItem, read, readList, removeItem, update, write } from './database.js';
+import type { Context } from './context.js';
+import { moderate } from './moderation.js';
+import { openTicket } from './tickets.js';
+import { claimDaily, pay } from './economy.js';
+import { startGiveaway } from './giveaways.js';
+import { updateStats } from './stats.js';
+import { request } from './request.js';
+async function fn0(ctx: Context): Promise<void> {
+}
+export const onJoin: Handler[] = [
+];
+export const onLeave: Handler[] = [
+];
+export const onMessageDelete: Handler[] = [
+];
+export const onMessage: Handler[] = [
+];
+export const schedules: { id: string; every: number; handler: Handler }[] = [
+];
+export const onMessageEdit: Handler[] = [
+];
+export const commands: Record<string, Handler> = {
+  "hello": async (ctx) => {
+    if (!ctx.member.user.bot && ctx.member.permissions.has("ManageGuild")) {
+    } else {
+    
+    }
+    {
+      const result = await request("GET", "https://example.com", undefined, undefined);
+      ctx.response = result.text;
+      if (result.ok) {
+      } else {
+      
+      }
+    }
+    await updateStats(ctx.member.guild, "الأعضاء");
+    await startGiveaway(ctx, ("" + (ctx.input ?? '?') + "").slice(0, 200), 1, 60);
+    await claimDaily(ctx, 100);
+    if (!(await pay(ctx))) return;
+    {
+      const now = Date.now();
+      let due = false;
+      await update(ctx.member, "member", "xp_at", (old) => {
+        due = now - Number(old) >= 60000;
+        return due ? String(now) : old;
+      });
+      if (due) {
+        const xp = await add(ctx.member, "member", "xp", 15);
+        const level = Math.floor(Math.sqrt(xp / 100));
+        let up = false;
+        await update(ctx.member, "member", "level", (old) => {
+          up = level > Number(old);
+          return up ? String(level) : old;
+        });
+        if (up) {
+        }
+      }
+    }
+    {
+      const channel = ctx.member.guild.channels.cache.find((c) => c.name === "suggestions");
+      if (!channel?.isTextBased()) throw new Error("Channel not found: suggestions");
+      if (!ctx.input) throw new Error('No suggestion text');
+      const post = await channel.send({ embeds: [{ title: 'اقتراح', description: ctx.input.slice(0, 4000), footer: { text: ctx.member.user.username } }] });
+      await post.react('👍');
+      await post.react('👎');
+    }
+    await ctx.send({ poll: { question: { text: ("" + (ctx.input ?? '?') + "").slice(0, 300) }, answers: [{"text":"نعم"},{"text":"لا"}], duration: 24, allowMultiselect: false } });
+    await openTicket(ctx, "Support");
+    if (!(await moderate(ctx, "kick", 10))) return;
+    {
+      const channel = ctx.member.guild.channels.cache.find((c) => c.name === "welcome");
+      if (!channel?.isTextBased()) throw new Error("Channel not found: welcome");
+      await channel.send({ content: ("أهلاً " + ctx.member.user.username + "").slice(0, 2000), allowedMentions: { parse: [] } });
+    }
+    await fn0(ctx);
+    await addItem(ctx.member, "member", "items", "a");
+    await removeItem(ctx.member, "member", "items", "a");
+    for (const item of await readList(ctx.member, "member", "items")) {
+    }
+    await write(ctx.member, "member", "count", "0");
+    await add(ctx.member, "member", "count", 1);
+    if ((await read(ctx.member, "member", "count")) === "0") {
+    } else {
+    
+    }
+    for (let i = 0; i < 3; i++) {
+    }
+    try {
+    } catch (error) {
+    
+      console.error(error);
+    }
+    await ctx.send({ embeds: [{ title: "مرحباً", description: "أهلاً بك" }] });
+    await ctx.send({ components: [{ type: ComponentType.ActionRow, components: [{ type: ComponentType.Button, style: ButtonStyle.Primary, label: "اضغط", custom_id: "btn:action_button" }] }] });
+    if (ctx.member.permissions.has("Administrator")) {
+    } else {
+    
+    }
+    await ctx.send({ content: "أهلاً بك", allowedMentions: { parse: [] } });
+    if (!ctx.member.user.bot) {
+    } else {
+    
+    }
+    {
+      const role = ctx.member.guild.roles.cache.find((r) => r.name === "Member");
+      if (!role) throw new Error("Role not found: Member");
+      await ctx.member.roles.add(role);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    return;
+  },
+};
+export const targetCommands: string[] = [];
+export const textCommands: string[] = [];
+export const payCommands: string[] = [];
+export const modals: Record<string, { title: string; label: string }> = {};
+export const menus: Record<string, Handler> = {
+};
+export const buttons: Record<string, Handler> = {
+  "btn:action_button": async (ctx) => {
+  },
+};
+"
+`;

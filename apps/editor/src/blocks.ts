@@ -1,4 +1,5 @@
 import { registry } from '@dbs/block-registry';
+import { pluginBlocks } from '@dbs/plugins';
 import type { Locale } from '@dbs/shared';
 import * as Blockly from 'blockly/core';
 
@@ -46,6 +47,7 @@ const labels = {
     action_http: 'طلب %1 إلى %2 المحتوى %3 متغير السر %4',
     event_user_menu: 'من قائمة العضو: %1',
     event_message_menu: 'من قائمة الرسالة: %1',
+    condition_combine: 'إذا %1 %2 %3',
     notBot: 'ليس بوتاً',
     bot: 'بوتاً',
   },
@@ -92,12 +94,14 @@ const labels = {
     action_http: '%1 request to %2 body %3 secret variable %4',
     event_user_menu: 'From member menu: %1',
     event_message_menu: 'From message menu: %1',
+    condition_combine: 'If %1 %2 %3',
     notBot: 'not a bot',
     bot: 'a bot',
   },
 };
 
 export function defineBlocks(locale: Locale) {
+  definePluginBlocks(locale);
   const t = labels[locale];
   const link = { previousStatement: null, nextStatement: null };
   const input = (name: 'TEXT' | 'ROLE', text: string) => [{ type: 'field_input', name, text }];
@@ -115,6 +119,11 @@ export function defineBlocks(locale: Locale) {
   const item = { type: 'field_input', name: 'VALUE', text: 'a' };
   const fn = { type: 'field_input', name: 'NAME', text: 'greet' };
   const name = { type: 'field_input', name: 'NAME', text: 'count' };
+  const checks = ['NOT_BOT', 'BOT', 'Administrator', 'ManageGuild', 'ManageRoles'];
+  const checkNames =
+    locale === 'ar'
+      ? ['ليس بوتاً', 'بوت', 'مدير', 'يدير السيرفر', 'يدير الرتب']
+      : ['not a bot', 'a bot', 'administrator', 'manages server', 'manages roles'];
   const defs = [
     { type: 'event_member_join', colour: 45, hat: 'cap', nextStatement: null },
     {
@@ -395,9 +404,26 @@ export function defineBlocks(locale: Locale) {
       nextStatement: null,
       args0: [{ type: 'field_input', name: 'NAME', text: 'أبلغ عن الرسالة' }],
     },
+    {
+      type: 'condition_combine',
+      colour: 290,
+      ...link,
+      args0: [
+        menu('A', checks, checkNames),
+        menu('JOIN', ['AND', 'OR'], locale === 'ar' ? ['و', 'أو'] : ['and', 'or']),
+        menu(
+          'B',
+          [...checks.slice(3), ...checks.slice(0, 3)],
+          [...checkNames.slice(3), ...checkNames.slice(0, 3)],
+        ),
+      ],
+      message1: '%1',
+      args1: [{ type: 'input_statement', name: 'THEN' }],
+    },
   ] as const;
   for (const def of defs) delete Blockly.Blocks[def.type];
   const withElse = [
+    'condition_combine',
     'action_http',
     'condition_member',
     'condition_permission',
@@ -418,15 +444,41 @@ export function defineBlocks(locale: Locale) {
   );
 }
 
-export function toolbox(locale: Locale, query: string) {
+// قطع الإضافات تُبنى من تعريفها، دون قائمة يدوية هنا
+function definePluginBlocks(locale: Locale) {
+  for (const { definition, label } of pluginBlocks()) {
+    delete Blockly.Blocks[definition.type];
+    Blockly.common.defineBlocksWithJsonArray([
+      {
+        type: definition.type,
+        colour: 180,
+        previousStatement: null,
+        nextStatement: null,
+        message0: label[locale],
+        args0: Object.entries(definition.fields).map(([name, field]) =>
+          typeof field.default === 'number'
+            ? { type: 'field_number', name, value: field.default }
+            : { type: 'field_input', name, text: field.default },
+        ),
+      },
+    ]);
+  }
+}
+
+export type Category = 'all' | 'event' | 'logic' | 'action';
+
+export function toolbox(locale: Locale, query: string, category: Category = 'all') {
   const q = query.trim().toLowerCase();
   return {
     kind: 'flyoutToolbox',
     contents: registry
       .types()
-      .filter((type) =>
-        labels[locale][type as keyof (typeof labels)['ar']].toLowerCase().includes(q),
-      )
+      .filter((type) => category === 'all' || registry.get(type)!.category === category)
+      .filter((type) => {
+        const plugin = pluginBlocks().find((p) => p.definition.type === type);
+        const label = plugin?.label[locale] ?? labels[locale][type as keyof (typeof labels)['ar']];
+        return label.toLowerCase().includes(q);
+      })
       .map((type) => ({ kind: 'block', type })),
   };
 }

@@ -52,19 +52,7 @@ async function run(
 ) {
   for (const handler of handlers) {
     try {
-      const input = interaction.isModalSubmit()
-      ? interaction.fields.getTextInputValue('text')
-      : interaction.isChatInputCommand()
-        ? interaction.options.getString('text')
-        : interaction.isMessageContextMenuCommand()
-          ? interaction.targetMessage.content
-          : null;
-    const amount = interaction.isChatInputCommand()
-      ? interaction.options.getInteger('amount')
-      : null;
-    await handler({
-      ...(amount ? { amount } : {}),
-      ...(input ? { input } : {}),
+      await handler({
         member,
         ...(channelName ? { channelName } : {}),
         send: async (message) => {
@@ -157,10 +145,22 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const reason = interaction.isChatInputCommand()
       ? interaction.options.getString('reason')
       : null;
+    const textInput = interaction.isModalSubmit()
+      ? interaction.fields.getTextInputValue('text')
+      : interaction.isChatInputCommand()
+        ? interaction.options.getString('text')
+        : interaction.isMessageContextMenuCommand()
+          ? interaction.targetMessage.content
+          : null;
+    const amount = interaction.isChatInputCommand()
+      ? interaction.options.getInteger('amount')
+      : null;
     await handler({
       member: interaction.member,
       ...(target ? { target } : {}),
       ...(reason ? { reason } : {}),
+      ...(amount ? { amount } : {}),
+      ...(textInput ? { input: textInput } : {}),
       send: async (message) => {
         sent = true;
         return interaction.followUp({ ...message, ...flags });

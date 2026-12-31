@@ -1,0 +1,13 @@
+{
+  "name": "@dbs/plugins",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@dbs/block-registry": "workspace:*",
+    "@dbs/compiler": "workspace:*",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": { "@dbs/project-schema": "workspace:*" }
+}

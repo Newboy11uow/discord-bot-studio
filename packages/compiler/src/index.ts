@@ -3,7 +3,7 @@ import { parseProject, type Project, type ProjectNode } from '@dbs/project-schem
 import * as templates from './templates';
 
 // تمثيل وسيط بسيط: سطر، أو كتلة لها رأس وجسم وخاتمة
-type Code = string | { open: string; body: Code[]; close: string };
+export type Code = string | { open: string; body: Code[]; close: string };
 const print = (code: Code[], depth = 0): string =>
   code
     .map((c) => {
@@ -14,9 +14,9 @@ const print = (code: Code[], depth = 0): string =>
     .join('');
 
 // كل قيمة من المستخدم تمر من هنا فلا تصبح كوداً
-const lit = (value: unknown) => JSON.stringify(value);
+export const lit = (value: unknown) => JSON.stringify(value);
 
-type Emit = (
+export type Emit = (
   value: (name: string) => string | number,
   then: () => Code[],
   id: string,
@@ -123,6 +123,14 @@ export const emitters: Record<string, Emit> = {
       },
     ];
   },
+  condition_combine: (v, then, _id, otherwise) => {
+    const test = (check: string | number) =>
+      check === 'BOT' || check === 'NOT_BOT'
+        ? `${check === 'BOT' ? '' : '!'}ctx.member.user.bot`
+        : `ctx.member.permissions.has(${lit(check)})`;
+    const join = v('JOIN') === 'OR' ? '||' : '&&';
+    return branch(`${test(v('A'))} ${join} ${test(v('B'))}`, then(), otherwise());
+  },
   function_call: (_v, _then, id) => [`await ${id}(ctx);`],
   list_add: (v) => [`await addItem(${key(v)}, ${lit(v('VALUE'))});`],
   list_remove: (v) => [`await removeItem(${key(v)}, ${lit(v('VALUE'))});`],
@@ -208,6 +216,7 @@ export function compile(input: Project, options: CompileOptions = {}): CompileRe
   const needsMember = [
     'condition_member',
     'condition_permission',
+    'condition_combine',
     'action_give_role',
     'action_moderate',
     'action_ticket_open',
@@ -224,6 +233,7 @@ export function compile(input: Project, options: CompileOptions = {}): CompileRe
     seen.add(node.id);
     const uses =
       needsMember.includes(node.type) ||
+      registry.get(node.type)!.needsMember === true ||
       node.fields.SCOPE === 'member' ||
       (registry.get(node.type)!.fields.SCOPE && node.fields.SCOPE === undefined) ||
       Object.values(node.fields).some((f) =>
@@ -438,7 +448,11 @@ export function compile(input: Project, options: CompileOptions = {}): CompileRe
   )
     return fail('أضف قطعة حدث أولاً', 'Add an event block');
   if (visited.size !== nodes.length)
-    return fail('توجد قطع غير متصلة بحدث', 'Some blocks are not connected to an event');
+    return fail(
+      'توجد قطع غير متصلة بحدث',
+      'Some blocks are not connected to an event',
+      nodes.find((n) => !visited.has(n.id))?.id,
+    );
 
   const handlers = print([
     "import { ButtonStyle, ComponentType } from 'discord.js';",
